@@ -8,17 +8,23 @@
 
 #include "sphere_gen.h"
 #include "proc_textures.h"
+#include "postprocess.h"
 
-/*
-
-Hijerarhija: Sunce (root)
-         - Zemlja  (orbitira oko Sunca, rotira oko sopstvene ose)
-         - Mjesec (orbitira oko Zemlje)
-         - "Jupiter" (orbitira oko Sunca)
-
- svako tijelo cuva samo svoju SVJETSKU POZICIJU
- (position), a ne punu matricu roditelja
- */
+/* =======================================================================
+ *  SOLARNI SISTEM - definicija hijerarhije nebeskih tijela
+ *
+ *  Hijerarhija: Sunce (root)
+ *               |- Zemlja  (orbitira oko Sunca, rotira oko sopstvene ose)
+ *               |    |- Mjesec (orbitira oko Zemlje)
+ *               |- "Jupiter" (orbitira oko Sunca)
+ *
+ *  VAZNO za odbranu: svako tijelo cuva samo svoju SVJETSKU POZICIJU
+ *  (position), a ne punu matricu roditelja - da smo koristili punu
+ *  matricu roditelja (sa njegovom rotacijom/skaliranjem), Mjesec bi
+ *  "nasledio" spin i velicinu Zemlje sto bi bilo pogresno. Zbog ovoga
+ *  se pozicije MORAJU racunati u topoloskom redu: prvo Sunce, pa
+ *  redom djeca - vidi update funkciju.
+ * ======================================================================= */
 
 #define NUM_BODIES 4
 
@@ -35,33 +41,28 @@ typedef struct
     int has_night_tex;
     int is_sun;
 
-    float radius;         /* vizuelni poluprecnik (uniformno skaliranje) */
-    float orbit_radius;   /* rastojanje od roditelja (0 za Sunce) */
-    float orbit_speed;    /* rad/s oko roditelja */
-    float spin_speed;     /* rad/s oko sopstvene Y ose */
+    float radius;
+    float orbit_radius;
+    float orbit_speed;
+    float spin_speed;
 
     float orbit_angle;
     float spin_angle;
 
-    int parent_index;     /* -1 za Sunce; manji index od trenutnog */
-    vec3_t position;      /* svjetska pozicija, azurira se svakog frejma u update-u */
+    int parent_index;
+    vec3_t position;
 } celestial_body_t;
 
 static celestial_body_t bodies[NUM_BODIES];
 
 static GLuint planet_shader, sun_shader;
 
-/* uniform lokacije, planet_shader */
 static GLint p_uni_M, p_uni_VP, p_uni_albedo_tex, p_uni_night_tex, p_uni_has_night_tex;
 static GLint p_uni_light_direction, p_uni_light_colour, p_uni_ambient, p_uni_camera_position, p_uni_atmosphere_colour;
 
-/* uniform lokacije,sun_shader */
 static GLint s_uni_M, s_uni_VP, s_uni_albedo_tex, s_uni_time;
 
 static float sim_time = 0.0f;
-
-/* Kamera - slobodan let (isti stil kontrola kao na vjezbama: LMB + mis
-za rotaciju pogleda, WASD + SPACE/CTRL za kretanje) */
 
 static vec3_t camera_position = { 0.0f, 6.0f, 22.0f };
 static vec3_t camera_up = { 0.0f, 1.0f, 0.0f };
@@ -73,15 +74,14 @@ static int last_lmb = 0;
 
 static mat4_t view, projection, view_projection;
 
-// pomocne funkcije
+static int cur_width = RASTER_WIDTH;
+static int cur_height = RASTER_HEIGHT;
 
-/* GL_CLAMP_TO_EDGE (default u rafgl_texture_load_from_raster) pravi vidljiv sav na mjestu gdje se UV koordinate sfere spajaju (u = 0 / u = 1).
- Za sfericne teksture koje se "omotavaju" oko planete zelimo GL_REPEAT. */
 static void set_texture_wrap_repeat(rafgl_texture_t *tex)
 {
     glBindTexture(GL_TEXTURE_2D, tex->tex_id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -111,16 +111,17 @@ static void init_body(celestial_body_t *b, int is_sun, int has_night,
     b->orbit_radius = orbit_radius;
     b->orbit_speed = orbit_speed;
     b->spin_speed = spin_speed;
-    b->orbit_angle = randf() * 2.0f * M_PIf; /* nasumican pocetni polozaj na orbiti */
+    b->orbit_angle = randf() * 2.0f * M_PIf;
     b->spin_angle = 0.0f;
     b->parent_index = parent_index;
     b->position = RAFGL_VEC3_ZERO;
 }
 
-// INIT
-
 void main_state_init(GLFWwindow *window, void *args, int width, int height)
 {
+    cur_width = width;
+    cur_height = height;
+
     glClearColor(0.01f, 0.01f, 0.03f, 1.0f);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -145,39 +146,37 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
     s_uni_albedo_tex = glGetUniformLocation(sun_shader, "uni_albedo_tex");
     s_uni_time       = glGetUniformLocation(sun_shader, "uni_time");
 
-    // Sunce - root hijerarhije, parent_index = -1
     rafgl_raster_t sun_tex_raster = generate_sun_texture(8);
     init_body(&bodies[BODY_SUN], 1, 0,
               3.0f, 0.0f, 0.0f, 0.05f,
               -1, sun_tex_raster, NULL);
 
-    // Zemlja - dijete Sunca; ima dnevnu i nocnu teksturu
     rafgl_raster_t earth_albedo_raster = generate_terrestrial_texture(8, 0.55f);
     rafgl_raster_t earth_night_raster  = generate_night_lights_texture(8);
     init_body(&bodies[BODY_EARTH], 0, 1,
               1.0f, 10.0f, 0.35f, 1.2f,
               BODY_SUN, earth_albedo_raster, &earth_night_raster);
 
-    // mjesec - dijete zemlje
     rafgl_raster_t moon_albedo_raster = generate_terrestrial_texture(6, 0.35f);
     init_body(&bodies[BODY_MOON], 0, 0,
               0.27f, 1.8f, 1.5f, 0.4f,
               BODY_EARTH, moon_albedo_raster, NULL);
 
-    // pokusaj "Jupitera" -  dijete Sunca, proceduralna banded tekstura
     rafgl_raster_t jupiter_albedo_raster = generate_gas_giant_texture(8, 0.6f);
     init_body(&bodies[BODY_JUPITER], 0, 0,
               2.2f, 17.0f, 0.12f, 2.0f,
               BODY_SUN, jupiter_albedo_raster, NULL);
-}
 
-// APDEJT
+    /* ---- Post-processing pipeline (za sada samo bloom) ---- */
+    pp_init(width, height);
+}
 
 void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *game_data, void *args)
 {
     sim_time += delta_time;
+    cur_width = game_data->raster_width;
+    cur_height = game_data->raster_height;
 
-    // kamera
     if(game_data->is_lmb_down)
     {
         if(reshow_cursor_flag == 0) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
@@ -222,7 +221,6 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
     view = m4_look_at(camera_position, v3_add(camera_position, forward), camera_up);
     view_projection = m4_mul(projection, view);
 
-    /* --- azuriranje uglova orbite/spina --- */
     int i;
     for(i = 0; i < NUM_BODIES; i++)
     {
@@ -230,7 +228,6 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
         bodies[i].spin_angle  += bodies[i].spin_speed  * delta_time;
     }
 
-    // Racunanje svjetskih pozicija od Sunca ka djeci tj. niz bodies[]
     for(i = 0; i < NUM_BODIES; i++)
     {
         vec3_t parent_pos = (bodies[i].parent_index < 0)
@@ -244,10 +241,6 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
         bodies[i].position = v3_add(parent_pos, offset);
     }
 }
-
-
-// RENDER
-
 
 static void render_body(celestial_body_t *b)
 {
@@ -277,9 +270,6 @@ static void render_body(celestial_body_t *b)
         glUniformMatrix4fv(p_uni_M, 1, GL_FALSE, (void*)model.m);
         glUniformMatrix4fv(p_uni_VP, 1, GL_FALSE, (void*)view_projection.m);
 
-        /* Svjetlo uvijek dolazi od Sunca, pravac racunamo PO OBJEKTU
-        (za razliku od konstantnog uniforma sa casa), sto je nasa
-         modifikacija/prosirenje standardnog lambert shadera. */
         vec3_t to_sun = v3_norm(v3_sub(bodies[BODY_SUN].position, b->position));
         glUniform3f(p_uni_light_direction, to_sun.x, to_sun.y, to_sun.z);
         glUniform3f(p_uni_light_colour, 1.0f, 0.96f, 0.88f);
@@ -311,6 +301,8 @@ static void render_body(celestial_body_t *b)
 
 void main_state_render(GLFWwindow *window, void *args)
 {
+    /* Cela scena se iscrtava u FBO teksturu, ne direktno na ekran */
+    pp_bind_scene_fbo(cur_width, cur_height);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     int i;
@@ -319,12 +311,11 @@ void main_state_render(GLFWwindow *window, void *args)
         render_body(&bodies[i]);
     }
 
+    /* Post-processing: threshold -> bloom -> kompozit na ekran */
+    pp_process_and_present();
+
     glUseProgram(0);
 }
-
-
-// CLEANUP
-
 
 void main_state_cleanup(GLFWwindow *window, void *args)
 {
@@ -337,4 +328,6 @@ void main_state_cleanup(GLFWwindow *window, void *args)
     }
     glDeleteProgram(planet_shader);
     glDeleteProgram(sun_shader);
+
+    pp_cleanup();
 }
