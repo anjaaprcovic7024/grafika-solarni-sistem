@@ -4,34 +4,44 @@
 #include <rafgl.h>
 
 /* =========================================================================
- * Post-processing pipeline - FAZA 1: samo BLOOM.
+ * Fleksibilan post-processing pipeline.
  *
- *   scene_fbo --[threshold]--> bright_fbo --[blur H]-->[blur V]--> bloom
- *   [composite]: scene_fbo + bloom --> ekran
+ * Faze (svaka faza = FBO + fullscreen-quad shader; lako se dodaje nova
+ * faza ili menja redosled - to je "fleksibilnost" koju projekat trazi):
  *
- * (God rays faza se dodaje sledeci dan - ovo je namerno prva, testabilna
- * verzija pipeline-a, ne cela stvar odjednom.)
+ *   scene_fbo --[threshold]--> bright_fbo
+ *                                  |--[blur H]-->[blur V]--> bloom (blur_v_fbo)
+ *                                  |--[radijalni blur ka Suncu]--> godrays_fbo
+ *
+ *   [composite]: scene_fbo + blur_v_fbo (bloom) + godrays_fbo --> ekran
+ *
+ * Bright maska se racuna JEDNOM i ponovo koristi za DVA razlicita efekta
+ * (bloom i god rays) - to je namerno, pokazuje da faze mogu da se
+ * kombinuju/dele bez ponovnog pisanja koda.
  * ========================================================================= */
 
-#define PP_BLUR_DOWNSCALE 4
+#define PP_BLUR_DOWNSCALE 4  /* bloom/godrays rade na 1/4 rezolucije radi brzine */
 
 static rafgl_framebuffer_simple_t pp_scene_fbo;
 static rafgl_framebuffer_simple_t pp_bright_fbo;
 static rafgl_framebuffer_simple_t pp_blur_h_fbo, pp_blur_v_fbo;
+static rafgl_framebuffer_simple_t pp_godrays_fbo;
 
 static int pp_width = 0, pp_height = 0;
 
 static GLuint pp_quad_vao, pp_quad_vbo;
 
-static GLuint pp_threshold_shader, pp_blur_h_shader, pp_blur_v_shader, pp_composite_shader;
+static GLuint pp_threshold_shader, pp_blur_h_shader, pp_blur_v_shader, pp_godrays_shader, pp_composite_shader;
 
 static GLint pt_uni_tex, pt_uni_thresh;
 static GLint pbh_uni_tex, pbh_uni_target_width;
 static GLint pbv_uni_tex, pbv_uni_target_height;
-static GLint pc_uni_scene_tex, pc_uni_bloom_tex;
+static GLint pg_uni_tex, pg_uni_light_pos, pg_uni_exposure, pg_uni_decay, pg_uni_density, pg_uni_weight, pg_uni_light_visible;
+static GLint pc_uni_scene_tex, pc_uni_bloom_tex, pc_uni_godrays_tex;
 
 static GLfloat pp_quad_vertices[] =
 {
+    /*  x,     y,    u,    v */
      1.0f,  1.0f, 1.0f, 1.0f,
     -1.0f,  1.0f, 0.0f, 1.0f,
     -1.0f, -1.0f, 0.0f, 0.0f,
@@ -63,15 +73,17 @@ static void pp_create_fbos(int width, int height)
     if(bw < 1) bw = 1;
     if(bh < 1) bh = 1;
 
-    pp_scene_fbo  = rafgl_framebuffer_simple_create(width, height);
-    pp_bright_fbo = rafgl_framebuffer_simple_create(bw, bh);
-    pp_blur_h_fbo = rafgl_framebuffer_simple_create(bw, bh);
-    pp_blur_v_fbo = rafgl_framebuffer_simple_create(bw, bh);
+    pp_scene_fbo   = rafgl_framebuffer_simple_create(width, height);
+    pp_bright_fbo  = rafgl_framebuffer_simple_create(bw, bh);
+    pp_blur_h_fbo  = rafgl_framebuffer_simple_create(bw, bh);
+    pp_blur_v_fbo  = rafgl_framebuffer_simple_create(bw, bh);
+    pp_godrays_fbo = rafgl_framebuffer_simple_create(bw, bh);
 
     pp_set_clamp(pp_scene_fbo.tex_id);
     pp_set_clamp(pp_bright_fbo.tex_id);
     pp_set_clamp(pp_blur_h_fbo.tex_id);
     pp_set_clamp(pp_blur_v_fbo.tex_id);
+    pp_set_clamp(pp_godrays_fbo.tex_id);
 
     pp_width = width;
     pp_height = height;
@@ -79,12 +91,15 @@ static void pp_create_fbos(int width, int height)
 
 static void pp_delete_fbos(void)
 {
-    GLuint fbos[4] = { pp_scene_fbo.fbo_id, pp_bright_fbo.fbo_id, pp_blur_h_fbo.fbo_id, pp_blur_v_fbo.fbo_id };
-    GLuint texs[4] = { pp_scene_fbo.tex_id, pp_bright_fbo.tex_id, pp_blur_h_fbo.tex_id, pp_blur_v_fbo.tex_id };
-    glDeleteFramebuffers(4, fbos);
-    glDeleteTextures(4, texs);
+    GLuint fbos[5] = { pp_scene_fbo.fbo_id, pp_bright_fbo.fbo_id, pp_blur_h_fbo.fbo_id, pp_blur_v_fbo.fbo_id, pp_godrays_fbo.fbo_id };
+    GLuint texs[5] = { pp_scene_fbo.tex_id, pp_bright_fbo.tex_id, pp_blur_h_fbo.tex_id, pp_blur_v_fbo.tex_id, pp_godrays_fbo.tex_id };
+    glDeleteFramebuffers(5, fbos);
+    glDeleteTextures(5, texs);
 }
 
+/* Prozor je resizable (GLFW_RESIZABLE), pa FBO-ove treba osvjezavati
+ * kad korisnik promeni velicinu prozora - ovo se poziva svaki frejm i
+ * samo (re)kreira FBO-ove kad se stvarno promeni velicina. */
 static void pp_ensure_size(int width, int height)
 {
     if(width == pp_width && height == pp_height) return;
@@ -111,6 +126,7 @@ static void pp_init(int width, int height)
     pp_threshold_shader = rafgl_program_create_from_name("pp_threshold");
     pp_blur_h_shader    = rafgl_program_create_from_name("pp_blur_h");
     pp_blur_v_shader    = rafgl_program_create_from_name("pp_blur_v");
+    pp_godrays_shader   = rafgl_program_create_from_name("pp_godrays");
     pp_composite_shader = rafgl_program_create_from_name("pp_composite");
 
     pt_uni_tex    = glGetUniformLocation(pp_threshold_shader, "uni_tex");
@@ -122,10 +138,21 @@ static void pp_init(int width, int height)
     pbv_uni_tex           = glGetUniformLocation(pp_blur_v_shader, "uni_tex");
     pbv_uni_target_height = glGetUniformLocation(pp_blur_v_shader, "uni_target_height");
 
-    pc_uni_scene_tex = glGetUniformLocation(pp_composite_shader, "uni_scene_tex");
-    pc_uni_bloom_tex = glGetUniformLocation(pp_composite_shader, "uni_bloom_tex");
+    pg_uni_tex           = glGetUniformLocation(pp_godrays_shader, "uni_tex");
+    pg_uni_light_pos     = glGetUniformLocation(pp_godrays_shader, "uni_light_pos");
+    pg_uni_exposure      = glGetUniformLocation(pp_godrays_shader, "uni_exposure");
+    pg_uni_decay         = glGetUniformLocation(pp_godrays_shader, "uni_decay");
+    pg_uni_density       = glGetUniformLocation(pp_godrays_shader, "uni_density");
+    pg_uni_weight        = glGetUniformLocation(pp_godrays_shader, "uni_weight");
+    pg_uni_light_visible = glGetUniformLocation(pp_godrays_shader, "uni_light_visible");
+
+    pc_uni_scene_tex   = glGetUniformLocation(pp_composite_shader, "uni_scene_tex");
+    pc_uni_bloom_tex   = glGetUniformLocation(pp_composite_shader, "uni_bloom_tex");
+    pc_uni_godrays_tex = glGetUniformLocation(pp_composite_shader, "uni_godrays_tex");
 }
 
+/* Poziva se PRE crtanja 3D scene - sve sto se iscrta nakon ovoga ide u
+ * teksturu, a ne direktno na ekran. */
 static void pp_bind_scene_fbo(int width, int height)
 {
     pp_ensure_size(width, height);
@@ -133,7 +160,10 @@ static void pp_bind_scene_fbo(int width, int height)
     glViewport(0, 0, pp_width, pp_height);
 }
 
-static void pp_process_and_present(void)
+/* Poziva se POSLE crtanja 3D scene. sun_uv_x/y su ekranske (0..1)
+ * koordinate projektovanog Sunca; sun_visible=0 ako je Sunce iza kamere
+ * (u tom slucaju god rays faza ne racuna nista, samo vraca crno). */
+static void pp_process_and_present(float sun_uv_x, float sun_uv_y, int sun_visible)
 {
     int bw = pp_width / PP_BLUR_DOWNSCALE;
     int bh = pp_height / PP_BLUR_DOWNSCALE;
@@ -143,7 +173,7 @@ static void pp_process_and_present(void)
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
 
-    /* ---- 1) Threshold ---- */
+    /* ---- 1) Threshold: izvuci samo svetle piksele iz scene_fbo ---- */
     glBindFramebuffer(GL_FRAMEBUFFER, pp_bright_fbo.fbo_id);
     glViewport(0, 0, bw, bh);
     glUseProgram(pp_threshold_shader);
@@ -172,7 +202,22 @@ static void pp_process_and_present(void)
     glBindTexture(GL_TEXTURE_2D, pp_blur_h_fbo.tex_id);
     pp_draw_quad();
 
-    /* ---- 3) Kompozit: scena + bloom -> ekran ---- */
+    /* ---- 3) God rays: radijalni blur bright teksture ka poziciji Sunca ---- */
+    glBindFramebuffer(GL_FRAMEBUFFER, pp_godrays_fbo.fbo_id);
+    glViewport(0, 0, bw, bh);
+    glUseProgram(pp_godrays_shader);
+    glUniform1i(pg_uni_tex, 0);
+    glUniform2f(pg_uni_light_pos, sun_uv_x, sun_uv_y);
+    glUniform1f(pg_uni_exposure, 0.35f);
+    glUniform1f(pg_uni_decay, 0.96f);
+    glUniform1f(pg_uni_density, 0.9f);
+    glUniform1f(pg_uni_weight, 0.55f);
+    glUniform1i(pg_uni_light_visible, sun_visible);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, pp_bright_fbo.tex_id);
+    pp_draw_quad();
+
+    /* ---- 4) Kompozit: scena + bloom + god rays -> ekran ---- */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, pp_width, pp_height);
     glUseProgram(pp_composite_shader);
@@ -184,6 +229,10 @@ static void pp_process_and_present(void)
     glUniform1i(pc_uni_bloom_tex, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, pp_blur_v_fbo.tex_id);
+
+    glUniform1i(pc_uni_godrays_tex, 2);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, pp_godrays_fbo.tex_id);
 
     pp_draw_quad();
 
@@ -200,6 +249,7 @@ static void pp_cleanup(void)
     glDeleteProgram(pp_threshold_shader);
     glDeleteProgram(pp_blur_h_shader);
     glDeleteProgram(pp_blur_v_shader);
+    glDeleteProgram(pp_godrays_shader);
     glDeleteProgram(pp_composite_shader);
 }
 

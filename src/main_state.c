@@ -299,6 +299,35 @@ static void render_body(celestial_body_t *b)
     glBindVertexArray(0);
 }
 
+static float smoothstep_f(float edge0, float edge1, float x)
+{
+    float t = (x - edge0) / (edge1 - edge0);
+    if(t < 0.0f) t = 0.0f;
+    if(t > 1.0f) t = 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static void compute_sun_screen_pos(float *out_u, float *out_v, float *out_fade)
+{
+    vec3_t sun_pos = bodies[BODY_SUN].position;
+
+    float clip_w = view_projection.m03 * sun_pos.x + view_projection.m13 * sun_pos.y
+                 + view_projection.m23 * sun_pos.z + view_projection.m33;
+
+    *out_fade = smoothstep_f(0.0f, 0.3f, clip_w);
+
+    if(clip_w < 0.01f)
+    {
+        *out_u = 0.5f;
+        *out_v = 0.5f;
+        return;
+    }
+
+    vec3_t ndc = m4_mul_pos(view_projection, sun_pos);
+    *out_u = ndc.x * 0.5f + 0.5f;
+    *out_v = ndc.y * 0.5f + 0.5f;
+}
+
 void main_state_render(GLFWwindow *window, void *args)
 {
     /* Cela scena se iscrtava u FBO teksturu, ne direktno na ekran */
@@ -311,8 +340,10 @@ void main_state_render(GLFWwindow *window, void *args)
         render_body(&bodies[i]);
     }
 
-    /* Post-processing: threshold -> bloom -> kompozit na ekran */
-    pp_process_and_present();
+    /* Post-processing: threshold -> bloom + god rays -> kompozit na ekran */
+    float sun_u, sun_v, sun_fade;
+    compute_sun_screen_pos(&sun_u, &sun_v, &sun_fade);
+    pp_process_and_present(sun_u, sun_v, sun_fade);
 
     glUseProgram(0);
 }
