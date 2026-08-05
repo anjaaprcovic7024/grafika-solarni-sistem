@@ -161,9 +161,9 @@ static void pp_bind_scene_fbo(int width, int height)
 }
 
 /* Poziva se POSLE crtanja 3D scene. sun_uv_x/y su ekranske (0..1)
- * koordinate projektovanog Sunca; sun_visible=0 ako je Sunce iza kamere
- * (u tom slucaju god rays faza ne racuna nista, samo vraca crno). */
-static void pp_process_and_present(float sun_uv_x, float sun_uv_y, int sun_visible)
+ * koordinate projektovanog Sunca; sun_visibility je faktor 0..1. Efekat se postepeno gasi kada Sunce
+ * ide iza kamere ili dovoljno daleko van ekrana. */
+static void pp_process_and_present(float sun_uv_x, float sun_uv_y, float sun_visibility)
 {
     int bw = pp_width / PP_BLUR_DOWNSCALE;
     int bh = pp_height / PP_BLUR_DOWNSCALE;
@@ -178,7 +178,8 @@ static void pp_process_and_present(float sun_uv_x, float sun_uv_y, int sun_visib
     glViewport(0, 0, bw, bh);
     glUseProgram(pp_threshold_shader);
     glUniform1i(pt_uni_tex, 0);
-    glUniform1f(pt_uni_thresh, 0.6f);
+    /* 0.6 je uključivalo i osvijetljeni Jupiter u bright masku. */
+    glUniform1f(pt_uni_thresh, 0.85f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pp_scene_fbo.tex_id);
     pp_draw_quad();
@@ -208,11 +209,11 @@ static void pp_process_and_present(float sun_uv_x, float sun_uv_y, int sun_visib
     glUseProgram(pp_godrays_shader);
     glUniform1i(pg_uni_tex, 0);
     glUniform2f(pg_uni_light_pos, sun_uv_x, sun_uv_y);
-    glUniform1f(pg_uni_exposure, 0.35f);
+    glUniform1f(pg_uni_exposure, 0.30f);
     glUniform1f(pg_uni_decay, 0.96f);
-    glUniform1f(pg_uni_density, 0.9f);
-    glUniform1f(pg_uni_weight, 0.55f);
-    glUniform1i(pg_uni_light_visible, sun_visible);
+    glUniform1f(pg_uni_density, 0.90f);
+    glUniform1f(pg_uni_weight, 0.45f);
+    glUniform1f(pg_uni_light_visible, sun_visibility);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pp_bright_fbo.tex_id);
     pp_draw_quad();

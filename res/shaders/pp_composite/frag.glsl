@@ -13,8 +13,9 @@ void main()
     vec3 bloom = texture(uni_bloom_tex, v_uv).rgb;
     vec3 rays  = texture(uni_godrays_tex, v_uv).rgb;
 
-    vec3 colour = scene + rays * 0.3;
+    vec3 colour = scene + bloom * 0.35 + rays * 0.3;
 
+    /* jednostavan Reinhard tone-mapping */
     colour = colour / (colour + vec3(1.0));
 
     frag_colour = vec4(colour, 1.0);

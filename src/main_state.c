@@ -314,18 +314,31 @@ static void compute_sun_screen_pos(float *out_u, float *out_v, float *out_fade)
     float clip_w = view_projection.m03 * sun_pos.x + view_projection.m13 * sun_pos.y
                  + view_projection.m23 * sun_pos.z + view_projection.m33;
 
-    *out_fade = smoothstep_f(0.0f, 0.3f, clip_w);
-
-    if(clip_w < 0.01f)
+    /* Sunce je iza kamere: nema screen-space god rays efekta. */
+    if(clip_w <= 0.01f)
     {
         *out_u = 0.5f;
         *out_v = 0.5f;
+        *out_fade = 0.0f;
         return;
     }
 
     vec3_t ndc = m4_mul_pos(view_projection, sun_pos);
     *out_u = ndc.x * 0.5f + 0.5f;
     *out_v = ndc.y * 0.5f + 0.5f;
+
+    /*
+     * Efekat se ne gasi naglo kada centar Sunca pređe ivicu ekrana.
+     * edge_distance je pozitivan unutar ekrana, a negativan van njega.
+     * Zato god rays postepeno nestaju tek kada je Sunce dovoljno daleko
+     * van kadra. Vrijednost 0.20 odgovara približnoj veličini oreola.
+     */
+    float edge_distance = fminf(fminf(*out_u, 1.0f - *out_u),
+                                fminf(*out_v, 1.0f - *out_v));
+
+    float front_fade = smoothstep_f(0.01f, 0.30f, clip_w);
+    float edge_fade  = smoothstep_f(-0.20f, 0.04f, edge_distance);
+    *out_fade = front_fade * edge_fade;
 }
 
 void main_state_render(GLFWwindow *window, void *args)

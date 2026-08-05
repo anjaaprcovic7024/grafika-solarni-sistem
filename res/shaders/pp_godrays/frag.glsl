@@ -10,13 +10,13 @@ uniform float uni_exposure;
 uniform float uni_decay;
 uniform float uni_density;
 uniform float uni_weight;
-uniform int uni_light_visible;      /* 0 ako je Sunce iza kamere */
+uniform float uni_light_visible;    /* 0..1 - POSTEPENO gasenje (fade), NE vise int on/off */
 
 const int NUM_SAMPLES = 48;
 
 void main()
 {
-    if(uni_light_visible == 0)
+    if(uni_light_visible <= 0.001)
     {
         frag_colour = vec4(0.0, 0.0, 0.0, 1.0);
         return;
@@ -38,5 +38,10 @@ void main()
         decay *= uni_decay;
     }
 
-    frag_colour = vec4(colour * uni_exposure, 1.0);
+    /* falloff sprjecava da drugi svijetli objekti (npr. Jupiter) prave
+     * svoje "lazne" repove daleko od Sunca */
+    float screen_dist = distance(v_uv, uni_light_pos);
+    float falloff = exp(-screen_dist * 6.0);
+
+    frag_colour = vec4(colour * uni_exposure * falloff * uni_light_visible, 1.0);
 }
