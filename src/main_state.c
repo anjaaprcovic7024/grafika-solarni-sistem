@@ -9,22 +9,7 @@
 #include "sphere_gen.h"
 #include "proc_textures.h"
 #include "postprocess.h"
-
-/* =======================================================================
- *  SOLARNI SISTEM - definicija hijerarhije nebeskih tijela
- *
- *  Hijerarhija: Sunce (root)
- *               |- Zemlja  (orbitira oko Sunca, rotira oko sopstvene ose)
- *               |    |- Mjesec (orbitira oko Zemlje)
- *               |- "Jupiter" (orbitira oko Sunca)
- *
- *  VAZNO za odbranu: svako tijelo cuva samo svoju SVJETSKU POZICIJU
- *  (position), a ne punu matricu roditelja - da smo koristili punu
- *  matricu roditelja (sa njegovom rotacijom/skaliranjem), Mjesec bi
- *  "nasledio" spin i velicinu Zemlje sto bi bilo pogresno. Zbog ovoga
- *  se pozicije MORAJU racunati u topoloskom redu: prvo Sunce, pa
- *  redom djeca - vidi update funkciju.
- * ======================================================================= */
+#include "asteroid_belt.h"
 
 #define NUM_BODIES 4
 
@@ -167,8 +152,11 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
               2.2f, 17.0f, 0.12f, 2.0f,
               BODY_SUN, jupiter_albedo_raster, NULL);
 
-    /* ---- Post-processing pipeline (za sada samo bloom) ---- */
+    // Post-processing pipeline
     pp_init(width, height);
+
+    // Asteroidni pojas - izmedju Zemljine (10) i Jupiterove (17) orbite
+    asteroid_belt_init(12.5f, 14.5f);
 }
 
 void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *game_data, void *args)
@@ -240,6 +228,8 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
 
         bodies[i].position = v3_add(parent_pos, offset);
     }
+
+    asteroid_belt_update(delta_time);
 }
 
 static void render_body(celestial_body_t *b)
@@ -314,7 +304,6 @@ static void compute_sun_screen_pos(float *out_u, float *out_v, float *out_fade)
     float clip_w = view_projection.m03 * sun_pos.x + view_projection.m13 * sun_pos.y
                  + view_projection.m23 * sun_pos.z + view_projection.m33;
 
-    /* Sunce je iza kamere: nema screen-space god rays efekta. */
     if(clip_w <= 0.01f)
     {
         *out_u = 0.5f;
@@ -327,12 +316,7 @@ static void compute_sun_screen_pos(float *out_u, float *out_v, float *out_fade)
     *out_u = ndc.x * 0.5f + 0.5f;
     *out_v = ndc.y * 0.5f + 0.5f;
 
-    /*
-     * Efekat se ne gasi naglo kada centar Sunca pređe ivicu ekrana.
-     * edge_distance je pozitivan unutar ekrana, a negativan van njega.
-     * Zato god rays postepeno nestaju tek kada je Sunce dovoljno daleko
-     * van kadra. Vrijednost 0.20 odgovara približnoj veličini oreola.
-     */
+
     float edge_distance = fminf(fminf(*out_u, 1.0f - *out_u),
                                 fminf(*out_v, 1.0f - *out_v));
 
@@ -343,7 +327,7 @@ static void compute_sun_screen_pos(float *out_u, float *out_v, float *out_fade)
 
 void main_state_render(GLFWwindow *window, void *args)
 {
-    /* Cela scena se iscrtava u FBO teksturu, ne direktno na ekran */
+    // Cela scena se iscrtava u FBO teksturu, ne direktno na ekran
     pp_bind_scene_fbo(cur_width, cur_height);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -353,7 +337,9 @@ void main_state_render(GLFWwindow *window, void *args)
         render_body(&bodies[i]);
     }
 
-    /* Post-processing: threshold -> bloom + god rays -> kompozit na ekran */
+    asteroid_belt_render(view_projection);
+
+    // Post-processing: threshold -> bloom + god rays -> kompozit na ekran
     float sun_u, sun_v, sun_fade;
     compute_sun_screen_pos(&sun_u, &sun_v, &sun_fade);
     pp_process_and_present(sun_u, sun_v, sun_fade);
@@ -373,5 +359,6 @@ void main_state_cleanup(GLFWwindow *window, void *args)
     glDeleteProgram(planet_shader);
     glDeleteProgram(sun_shader);
 
+    asteroid_belt_cleanup();
     pp_cleanup();
 }
