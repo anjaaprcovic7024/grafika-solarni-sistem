@@ -10,6 +10,7 @@
 #include "proc_textures.h"
 #include "postprocess.h"
 #include "asteroid_belt.h"
+#include "starfield.h"
 
 #define NUM_BODIES 4
 
@@ -61,6 +62,7 @@ static mat4_t view, projection, view_projection;
 
 static int cur_width = RASTER_WIDTH;
 static int cur_height = RASTER_HEIGHT;
+static float cur_aspect = 1.0f;
 
 static void set_texture_wrap_repeat(rafgl_texture_t *tex)
 {
@@ -142,7 +144,7 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
               1.0f, 10.0f, 0.35f, 1.2f,
               BODY_SUN, earth_albedo_raster, &earth_night_raster);
 
-    rafgl_raster_t moon_albedo_raster = generate_terrestrial_texture(6, 0.35f);
+    rafgl_raster_t moon_albedo_raster = generate_moon_texture(6, 0.35f);
     init_body(&bodies[BODY_MOON], 0, 0,
               0.27f, 1.8f, 1.5f, 0.4f,
               BODY_EARTH, moon_albedo_raster, NULL);
@@ -157,6 +159,9 @@ void main_state_init(GLFWwindow *window, void *args, int width, int height)
 
     // Asteroidni pojas - izmedju Zemljine (10) i Jupiterove (17) orbite
     asteroid_belt_init(12.5f, 14.5f);
+
+    // Proceduralna pozadina zvijezda
+    starfield_init();
 }
 
 void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *game_data, void *args)
@@ -205,6 +210,7 @@ void main_state_update(GLFWwindow *window, float delta_time, rafgl_game_data_t *
     if(game_data->keys_down[RAFGL_KEY_ESCAPE]) glfwSetWindowShouldClose(window, GLFW_TRUE);
 
     float aspect = (float)game_data->raster_width / game_data->raster_height;
+    cur_aspect = aspect;
     projection = m4_perspective(60.0f, aspect, 0.1f, 500.0f);
     view = m4_look_at(camera_position, v3_add(camera_position, forward), camera_up);
     view_projection = m4_mul(projection, view);
@@ -331,6 +337,8 @@ void main_state_render(GLFWwindow *window, void *args)
     pp_bind_scene_fbo(cur_width, cur_height);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+    starfield_render(view, 60.0f, cur_aspect);
+
     int i;
     for(i = 0; i < NUM_BODIES; i++)
     {
@@ -360,5 +368,6 @@ void main_state_cleanup(GLFWwindow *window, void *args)
     glDeleteProgram(sun_shader);
 
     asteroid_belt_cleanup();
+    starfield_cleanup();
     pp_cleanup();
 }

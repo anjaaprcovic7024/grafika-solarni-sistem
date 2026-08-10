@@ -5,12 +5,6 @@
 #include <math.h>
 #include <stdlib.h>
 
-/* ---------------------------------------------------------------------
- * Perlin-like sum sa vjezbi 9 (cosine interpolacija izmedju nasumicnih
- * "oktava"), samo prekopiran ovde kao static da ne pravi konflikt naziva
- * ako se originalni main_state sa vjezbi ikad nadje u istom projektu.
- * --------------------------------------------------------------------- */
-
 static float pt_cosine_interpolationf(float a, float b, float s)
 {
     float f = (1.0f - cosf(s * (float)M_PI)) * 0.5f;
@@ -31,6 +25,9 @@ static void pt_cosine_float_map_rescale(float *dst, int dst_width, int dst_heigh
         iys0 = (int)fys;
         iys1 = iys0 + 1;
         fys -= iys0;
+        /* Vertikalno se NE omotava (ostaje clamp) - sjeverni i juzni pol
+         nisu susjedni u stvarnosti, pa bi wrap ovde napravio pogresan
+         "lazan" prelaz preko cijele sfere umjesto samo na jednom mjestu. */
         if(iys1 >= src_height) iys1 = src_height - 1;
 
         for(x = 0; x < dst_width; x++)
@@ -39,7 +36,11 @@ static void pt_cosine_float_map_rescale(float *dst, int dst_width, int dst_heigh
             fxs = xn * src_width;
             ixs0 = (int)fxs;
             ixs1 = ixs0 + 1;
-            if(ixs1 >= src_width) ixs1 = src_width - 1;
+            /* WRAP tekstura ide oko sfere po longitude-u,
+             pa desna i lijeva ivica MORAJU predstavljati isto mjesto.
+             Vracamo se na kolonu 0 umjesto da ponavljamo poslednju
+             kolonu - time se sum glatko "spaja" sam sa sobom. */
+            if(ixs1 >= src_width) ixs1 = 0;
             fxs -= ixs0;
 
             sample_left  = src[iys0 * src_width + ixs0];
@@ -64,7 +65,7 @@ static void pt_float_map_multiply_and_add(float *dst, float *src, int w, int h, 
             dst[y * w + x] += src[y * w + x] * multiplier;
 }
 
-/* octaves -> tekstura je (2^octaves) x (2^octaves) piksela */
+// octaves -> tekstura je (2^octaves) x (2^octaves) piksela 
 static rafgl_raster_t generate_perlin_noise(int octaves, float persistance)
 {
     int octave_size = 2;
@@ -118,12 +119,10 @@ static rafgl_raster_t generate_perlin_noise(int octaves, float persistance)
     return r;
 }
 
-/* ---------------------------------------------------------------------
- * Mapiranje visinske (perlin) mape u konkretne "planetarne" teksture.
- * Ovo je nas proceduralni ALBEDO/emisivni generator - DZ2 zahtjev
- * "koriscenje drugih tekstura pored albedo" se odnosi na night-lights
- * teksturu ispod (emisivna, koristi se drugacije od albedo boje).
- * --------------------------------------------------------------------- */
+/* Mapiranje visinske (perlin) mape u konkretne "planetarne" teksture.
+ Ovo je nas proceduralni ALBEDO/emisivni generator - DZ2 zahtjev
+ "koriscenje drugih tekstura pored albedo" se odnosi na night-lights
+ teksturu ispod (emisivna, koristi se drugacije od albedo boje). */
 
 /* zemljolika planeta: okean/nizije/planine na osnovu visine */
 static rafgl_raster_t generate_terrestrial_texture(int octaves, float persistance)
@@ -141,19 +140,19 @@ static rafgl_raster_t generate_terrestrial_texture(int octaves, float persistanc
             rafgl_pixel_rgb_t out;
             out.a = 255;
 
-            if(h < 110) /* okean - tamnije za dublje */
+            if(h < 110) // okean - tamnije za dublje 
             {
                 out.r = 8;
                 out.g = 40 + h / 4;
                 out.b = 90 + h / 3;
             }
-            else if(h < 165) /* kopno - zelena/braon nizija */
+            else if(h < 165) // kopno - zelena/braon nizija 
             {
                 out.r = 40 + h / 6;
                 out.g = 90 + h / 4;
                 out.b = 40;
             }
-            else /* planine - sve svjetlije ka snijegu na vrhu */
+            else // planine - sve svjetlije ka snijegu na vrhu
             {
                 int snow = (h - 165) * 3;
                 if(snow > 255) snow = 255;
@@ -169,9 +168,48 @@ static rafgl_raster_t generate_terrestrial_texture(int octaves, float persistanc
     return albedo;
 }
 
-/* rijetke svijetle tacke ("gradovi") na crnoj podlozi - koristi se u
- * shaderu SAMO na tamnoj strani planete, dakle nije albedo tekstura
- * vec emisivna (drugaciji tip upotrebe teksture nego boja povrsine) */
+// povrsina Mjeseca - sivo-braon regolit 
+static rafgl_raster_t generate_moon_texture(int octaves, float persistance)
+{
+    rafgl_raster_t height = generate_perlin_noise(octaves, persistance);
+    rafgl_raster_t albedo;
+    rafgl_raster_init(&albedo, height.width, height.height);
+
+    int x, y;
+    for(y = 0; y < height.height; y++)
+    {
+        for(x = 0; x < height.width; x++)
+        {
+            int h = pixel_at_m(height, x, y).r; /* 0..255 */
+            rafgl_pixel_rgb_t out;
+            out.a = 255;
+
+            int gray;
+            if(h < 120) /* tamna "mora" - bazaltne ravnice */
+            {
+                gray = 55 + h / 4;
+            }
+            else /* svjetlije visoravni i krateri */
+            {
+                gray = 110 + (h - 120) / 3;
+            }
+            if(gray > 220) gray = 220;
+
+            out.r = (uint8_t)gray;
+            out.g = (uint8_t)(gray * 0.97f);
+            out.b = (uint8_t)(gray * 0.90f); /* blaga topla nijansa, ne cisto siva */
+
+            pixel_at_m(albedo, x, y) = out;
+        }
+    }
+
+    rafgl_raster_cleanup(&height);
+    return albedo;
+}
+
+/* rijetke svijetle tacke ("gradovi") na crnoj podlozi, koristi se u
+ shaderu SAMO na tamnoj strani planete, dakle nije albedo tekstura
+ vec emisivna (drugaciji tip upotrebe teksture nego boja povrsine) */
 static rafgl_raster_t generate_night_lights_texture(int octaves)
 {
     rafgl_raster_t noise = generate_perlin_noise(octaves, 0.65f);
@@ -203,7 +241,7 @@ static rafgl_raster_t generate_night_lights_texture(int octaves)
     return lights;
 }
 
-/* gasoviti div (Jupiter-like) - trake po Y koordinati + perlin poremecaj */
+// gasoviti div (Jupiter-like) trake po Y koordinati + perlin poremecaj 
 static rafgl_raster_t generate_gas_giant_texture(int octaves, float persistance)
 {
     rafgl_raster_t noise = generate_perlin_noise(octaves, persistance);
@@ -233,7 +271,7 @@ static rafgl_raster_t generate_gas_giant_texture(int octaves, float persistance)
     return albedo;
 }
 
-/* povrsina Sunca - topli tonovi na osnovu perlin suma */
+// povrsina Sunca - topli tonovi na osnovu perlin suma 
 static rafgl_raster_t generate_sun_texture(int octaves)
 {
     rafgl_raster_t noise = generate_perlin_noise(octaves, 0.6f);
